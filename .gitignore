@@ -1,0 +1,13 @@
+reports/
+runs/
+tables/
+
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
+
+data/_cache/
+data/hdf5/*
+!data/hdf5/.gitkeep
+data/*.parquet
+data/*.bak
