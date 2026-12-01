@@ -43,7 +43,7 @@ It reads `config/data/v1.yaml` and writes to `data/`:
 
 ## Experiments
 
-All experiments run through `train.py`. Each config in `config/experiments/` extends `_base.yaml`, and any setting can be overridden with `--set section.key=value`.
+All experiments run through `main.py`. Each config in `config/experiments/` extends `_base.yaml`, and any setting can be overridden with `--set section.key=value`.
 
 ### Multi-subject: one model across subjects
 
