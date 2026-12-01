@@ -41,8 +41,6 @@ It reads `config/data/v1.yaml` and writes to `data/`:
 | `lab_events.parquet` | one row per unique blood draw: value and abnormal flag per label |
 
 
-```
-
 ## Experiments
 
 All experiments run through `train.py`. Each config in `config/experiments/` extends `_base.yaml`, and any setting can be overridden with `--set section.key=value`.
@@ -66,8 +64,6 @@ python main.py --task medication --config config/experiments/single_vasoactive.y
 ```
 ```bash
 python main.py --task medication --config config/experiments/single_norepinephrine.yaml
-```
-
 ```
 
 ## Output
