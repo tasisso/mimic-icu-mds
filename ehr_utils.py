@@ -1,14 +1,46 @@
 """Definitions of the EHR-derived features and labels (medications grouped by itemid, labs, ICD phenotypes) and the
-helpers that standardize medication rates.
+helpers that standardize medication rates, and get_client / run_query for the dataset/sql queries on BigQuery.
 
 Used by the preprocessing (full_preprocessing.py) and the training code, so importing them does not run the preprocessing.
 Which of these a given experiment trains on is chosen in config/experiments/*.yaml.
 """
 
 import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# categories of the demographic fields of static.parquet
+AGE_GROUPS = ('<46', '46-55', '56-65', '66-75', '76+')
+ETHNICITY_GROUPS = ('WHITE', 'BLACK', 'HISPANIC/LATINO', 'ASIAN', 'OTHER', 'UNKNOWN')
+GENDERS = ('M', 'F')
+DEMOGRAPHIC_CATEGORIES = (AGE_GROUPS, ETHNICITY_GROUPS, GENDERS)
+
+STAY_COLUMNS = ['subject_id', 'hadm_id', 'stay_id', 'icu_intime', 'icu_outtime', 'icustay_seq', 'first_icu_stay',
+                'hospstay_seq', 'first_hosp_stay', 'age_grouped', 'ethnicity_grouped', 'gender']
+
+def window_rates(starts, window_sec, meds_stay, cols):
+    """Highest rate of each column of `cols` during each window of one recording.
+
+    starts: window start times, window_sec apart. meds_stay: the stay's rows of medication_intervals (starttime,
+    endtime and one rate column per drug). A window takes the maximum over every interval that overlaps it, 0 where
+    nothing is infused. Returns a DataFrame of shape (len(starts), len(cols)).
+    """
+    out = np.zeros((len(starts), len(cols)))
+    if not meds_stay.empty:
+        ref = starts[0]
+        first = np.floor(((meds_stay['starttime'] - ref) / np.timedelta64(1, 's')).to_numpy() / window_sec + 1e-9).astype(int)
+        last = np.ceil(((meds_stay['endtime'] - ref) / np.timedelta64(1, 's')).to_numpy() / window_sec - 1e-9).astype(int) - 1
+        first, last = np.maximum(first, 0), np.minimum(last, len(starts) - 1)
+        n = np.maximum(last - first + 1, 0)
+        interval = np.repeat(np.arange(len(n)), n)
+        window = first[interval] + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
+        values = meds_stay[cols].fillna(0).to_numpy(float)[interval]
+        for j in range(len(cols)):
+            np.maximum.at(out[:, j], window, values[:, j])
+    return pd.DataFrame(out, columns=cols)
 
 # ---- Medications: drug label -> group and the MIMIC-IV inputevents itemids that count as that drug ----
 DRUGS = {
@@ -184,3 +216,73 @@ def group_ethnicity(race):
         (race.isna() | race.isin(['UNKNOWN', 'PATIENT DECLINED TO ANSWER', 'UNABLE TO OBTAIN']), 'UNKNOWN'),
     ]
     return pd.Series(np.select([c for c, _ in groups], [g for _, g in groups], default='OTHER'), index=race.index)
+
+
+# BigQuery
+SQL_DIR = Path(__file__).resolve().parent / 'dataset' / 'sql'
+BIGQUERY_SCOPES = ['https://www.googleapis.com/auth/bigquery']
+
+
+def get_client(project):
+    """BigQuery client billed to `project`.
+
+    Access to physionet-data is credentialed: PhysioNet grants it to the Google account linked to your PhysioNet profile.
+    Credentials, first one that works: Application Default Credentials (gcloud auth application-default login), else a
+    browser sign-in with pydata-google-auth, whose token is cached in ~/.config/pydata/ so you only sign in once.
+    """
+    import google.auth
+    from google.auth.exceptions import DefaultCredentialsError
+    from google.cloud import bigquery
+
+    if not project:
+        raise ValueError("set bigquery.project in the data config to the GCP project to bill the queries to")
+    try:
+        creds, _ = google.auth.default(scopes=BIGQUERY_SCOPES)
+    except DefaultCredentialsError:
+        import pydata_google_auth
+        print("No application default credentials found; opening browser sign-in...", file=sys.stderr)
+        creds = pydata_google_auth.get_user_credentials(BIGQUERY_SCOPES, auth_local_webserver=True)
+    return bigquery.Client(project=project, credentials=creds)
+
+
+def human_bytes(n):
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if n < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
+def run_query(client, sql_file, array_params=None, template_params=None, max_gb=50):
+    """Run dataset/sql/<sql_file> and return the result as a DataFrame.
+
+    array_params:    {name: ids} for the query's @name ARRAY<INT64> parameters (e.g. {'stay_ids': [...]}).
+    template_params: {name: value} written into {name} of the SQL text, e.g. {'version': '2_2'} for the table names.
+    max_gb:          refuse to run a query billing more than this many GB (0 / None = no limit); a dry run first
+                     reports what the query will scan.
+    """
+    from google.api_core.exceptions import Forbidden, NotFound
+    from google.cloud import bigquery
+
+    path = SQL_DIR / sql_file
+    sql = path.read_text()
+    for name, value in (template_params or {}).items():
+        sql = sql.replace(f'{{{name}}}', str(value))
+    params = [bigquery.ArrayQueryParameter(name, 'INT64', [int(v) for v in pd.unique(pd.Series(values).dropna())])
+              for name, values in (array_params or {}).items()]
+    try:
+        dry = client.query(sql, job_config=bigquery.QueryJobConfig(query_parameters=params, dry_run=True, use_query_cache=False))
+        print(f"{path.name}: will process {human_bytes(dry.total_bytes_processed)}")
+        config = bigquery.QueryJobConfig(query_parameters=params)
+        if max_gb:
+            config.maximum_bytes_billed = int(max_gb * 1024 ** 3)
+        df = client.query(sql, job_config=config).to_dataframe(create_bqstorage_client=True, progress_bar_type=None)
+    except Forbidden as e:
+        raise PermissionError(f"{path.name}: access denied. Check that you signed in with the Google account linked to your "
+                              f"PhysioNet credentialed access, and that you can create jobs in project '{client.project}'.\n"
+                              f"  {e.message}") from e
+    except NotFound as e:
+        raise FileNotFoundError(f"{path.name}: table not found (check bigquery.version, or the dataset may not be shared "
+                                f"with you yet).\n  {e.message}") from e
+    print(f"  -> {len(df):,} rows")
+    return df

@@ -3,6 +3,7 @@
     python full_preprocessing.py                  # everything below
     python full_preprocessing.py --folds-only     # only rewrite the split/fold columns of static.parquet
     python full_preprocessing.py --download-path /path/to/mimic4wdb/0.1.0/waves   # or 'none' to stream from PhysioNet
+    python full_preprocessing.py --source bigquery   # clinical tables from the dataset/sql queries on BigQuery, not data/*.csv.gz
 
 Writes to paths.out (data/):
     hdf5/p<subject>_<record>.h5   one file per recording: one float32 dataset per channel of waveforms.coi that has data,
@@ -24,42 +25,45 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from ehr_utils import (DRUG_GROUPS, DRUGS, LAB_COLUMNS, LABS, drugs_in, norepinephrine_equivalent,
-                           standardize_rate, group_ethnicity)
+from ehr_utils import (DRUG_GROUPS, DRUGS, LAB_COLUMNS, LABS, STAY_COLUMNS, drugs_in, norepinephrine_equivalent,
+                           standardize_rate, group_ethnicity, get_client, run_query)
 from waveform_utils import extract_metadata, record_dir_for, write_record_h5
 
 ROOT = Path(__file__).resolve().parent
-
 
 def load_config(path):
     """Read a YAML config file into a dict."""
     with open(path) as f:
         return yaml.safe_load(f)
 
+def icu_stays(subject_ids, query=None):
+    """ICU stays of the subjects with the stay order and demographics of static.parquet (STAY_COLUMNS), from the csv files,
+    or from dataset/sql/icustay_detail.sql when `query` is given (see main)."""
+    if query is not None:
+        df_stays = query('icustay_detail.sql', subject_ids=subject_ids)
+    else:
+        df_icustays = pd.read_csv('data/icustays.csv.gz', parse_dates=['intime', 'outtime'])
+        df_icustays['icustay_seq'] = df_icustays.groupby('hadm_id')['intime'].rank(method='dense').astype(int)
+        df_icustays['first_icu_stay'] = df_icustays['icustay_seq'] == 1
 
-def window_rates(starts, window_sec, meds_stay, cols):
-    """Highest rate of each column of `cols` during each window of one recording.
+        # Admission/demographic information; the admissions are ranked among the subject's admissions with an ICU stay
+        df_patients = pd.read_csv('data/patients.csv.gz')
+        df_admissions = pd.read_csv('data/admissions.csv.gz', parse_dates=['admittime', 'dischtime'])
+        df_admissions['hospstay_seq'] = (df_admissions[df_admissions['hadm_id'].isin(df_icustays['hadm_id'])]
+                                         .groupby('subject_id')['admittime'].rank(method='dense').astype('Int64'))
+        df_admissions['first_hosp_stay'] = df_admissions['hospstay_seq'] == 1
 
-    starts: window start times, window_sec apart. meds_stay: the stay's rows of medication_intervals (starttime,
-    endtime and one rate column per drug). A window takes the maximum over every interval that overlaps it, 0 where
-    nothing is infused. Returns a DataFrame of shape (len(starts), len(cols)).
-    """
-    out = np.zeros((len(starts), len(cols)))
-    if not meds_stay.empty:
-        ref = starts[0]
-        first = np.floor(((meds_stay['starttime'] - ref) / np.timedelta64(1, 's')).to_numpy() / window_sec + 1e-9).astype(int)
-        last = np.ceil(((meds_stay['endtime'] - ref) / np.timedelta64(1, 's')).to_numpy() / window_sec - 1e-9).astype(int) - 1
-        first, last = np.maximum(first, 0), np.minimum(last, len(starts) - 1)
-        n = np.maximum(last - first + 1, 0)
-        interval = np.repeat(np.arange(len(n)), n)
-        window = first[interval] + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
-        values = meds_stay[cols].fillna(0).to_numpy(float)[interval]
-        for j in range(len(cols)):
-            np.maximum.at(out[:, j], window, values[:, j])
-    return pd.DataFrame(out, columns=cols)
+        df_stays = (df_icustays[df_icustays['subject_id'].isin(set(subject_ids))].rename(columns={'intime': 'icu_intime', 'outtime': 'icu_outtime'})
+                    .merge(df_admissions[['hadm_id', 'admittime', 'race', 'hospstay_seq', 'first_hosp_stay']], on='hadm_id', how='inner')
+                    .merge(df_patients[['subject_id', 'gender', 'anchor_age', 'anchor_year']], on='subject_id', how='inner'))
+        admission_age = df_stays['anchor_age'] + (df_stays['admittime'].dt.year - df_stays['anchor_year'])
+        df_stays['age_grouped'] = pd.cut(admission_age, bins=[-np.inf, 45, 55, 65, 75, np.inf], labels=['<46', '46-55', '56-65', '66-75', '76+']).astype(str)
+        df_stays['ethnicity_grouped'] = group_ethnicity(df_stays['race'])
+    return df_stays[STAY_COLUMNS].astype({'subject_id': 'int64', 'hadm_id': 'Int64', 'stay_id': 'int64', 'icustay_seq': 'int64',
+                                          'first_icu_stay': bool, 'hospstay_seq': 'Int64', 'first_hosp_stay': bool})
 
 
-def load_cohort(wf):
+def load_cohort(wf, query=None):
     """PhysioNet recording headers matched to ICU stays and admissions -> (meta, df_filtered_icu)."""
     # ------------------ PhysioNet headers ------------------
     # Collect subject_ids and timestamps from PhysioNet waveform headers
@@ -69,36 +73,21 @@ def load_cohort(wf):
 
     # ------------------ ICU stays ------------------
     # Identify recordings occuring within documented icustay intime/outtime
-    df_icustays = pd.read_csv('data/icustays.csv.gz', parse_dates=['intime', 'outtime'])
-    df_icustays['icustay_seq'] = df_icustays.groupby('hadm_id')['intime'].rank(method='dense').astype(int)
-    df_icustays['first_icu_stay'] = df_icustays['icustay_seq'] == 1
-
     df_filtered_icu = (meta[['record_id', 'subject_id', 'hadm_id', 'start_record', 'end_record']].assign(hadm_id=meta['hadm_id'].astype('Int64'))
-                       .merge(df_icustays.assign(hadm_id=df_icustays['hadm_id'].astype('Int64')), on=['subject_id', 'hadm_id'], how='inner')
-                       .rename(columns={'intime': 'icu_intime', 'outtime': 'icu_outtime', 'los': 'icu_los'}))
+                       .merge(icu_stays(meta['subject_id'].unique(), query), on=['subject_id', 'hadm_id'], how='inner'))
     df_filtered_icu['waveform_overlap_hrs'] = (df_filtered_icu[['end_record', 'icu_outtime']].min(axis=1)
                                                - df_filtered_icu[['start_record', 'icu_intime']].max(axis=1)).dt.total_seconds() / 3600
     df_filtered_icu = df_filtered_icu[df_filtered_icu['waveform_overlap_hrs'] >= wf['min_recording_hrs']].reset_index(drop=True) #config min hrs check
-
-    # Extract admission/demographic information
-    df_patients = pd.read_csv('data/patients.csv.gz')
-    df_admissions = pd.read_csv('data/admissions.csv.gz', parse_dates=['admittime', 'dischtime'])
-    df_admissions['hospstay_seq'] = (df_admissions[df_admissions['hadm_id'].isin(df_icustays['hadm_id'])]
-                                     .groupby('subject_id')['admittime'].rank(method='dense').astype('Int64'))
-    df_admissions['first_hosp_stay'] = df_admissions['hospstay_seq'] == 1
-
-    df_filtered_icu = (df_filtered_icu.merge(df_admissions[['hadm_id', 'admittime', 'dischtime', 'race', 'hospital_expire_flag', 'hospstay_seq', 'first_hosp_stay']], on='hadm_id', how='inner')
-                       .merge(df_patients[['subject_id', 'gender', 'anchor_age', 'anchor_year']], on='subject_id', how='inner'))
-    df_filtered_icu['admission_age'] = df_filtered_icu['anchor_age'] + (df_filtered_icu['admittime'].dt.year - df_filtered_icu['anchor_year'])
-
-    df_filtered_icu['age_grouped'] = pd.cut(df_filtered_icu['admission_age'], bins=[-np.inf, 45, 55, 65, 75, np.inf], labels=['<46', '46-55', '56-65', '66-75', '76+']).astype(str)
-    df_filtered_icu['ethnicity_grouped'] = group_ethnicity(df_filtered_icu['race'])
     return meta, df_filtered_icu
 
 
-def diagnoses_by_admission(df_filtered_icu):
-    """-> icd_codes: JSON list of the ICD-10 codes of every admission (Series indexed by hadm_id)."""
+def diagnoses_by_admission(df_filtered_icu, query=None):
+    """-> icd_codes: JSON list of the ICD-10 codes of every admission (Series indexed by hadm_id), from the csv files or,
+    when `query` is given, dataset/sql/diagnoses.sql."""
     # ------------------ ICD Diagnoses ------------------
+    if query is not None:
+        df_icd_codes = query('diagnoses.sql', subject_ids=df_filtered_icu['subject_id'], hadm_ids=df_filtered_icu['hadm_id'])
+        return df_icd_codes.astype({'hadm_id': 'int64'}).set_index('hadm_id')['icd_codes']
     df_diagnoses = pd.read_csv('data/diagnoses_icd.csv.gz', usecols=['subject_id', 'hadm_id', 'seq_num', 'icd_code', 'icd_version'])
     df_d_icd_diagnoses = pd.read_csv('data/d_icd_diagnoses.csv.gz', usecols=['icd_code', 'icd_version', 'long_title'])
 
@@ -114,9 +103,13 @@ def diagnoses_by_admission(df_filtered_icu):
     return df_icd_codes
 
 
-def medication_intervals(df_filtered_icu):
-    """Per stay, the intervals between titration changes with the standardized rate of every drug (and neq) on each -> df_drips."""
+def medication_intervals(df_filtered_icu, query=None):
+    """Per stay, the intervals between titration changes with the standardized rate of every drug (and neq) on each -> df_drips,
+    from the csv files or, when `query` is given, dataset/sql/drips.sql."""
     # ------------------ Input events ------------------
+    if query is not None:
+        df_drips = query('drips.sql', stay_ids=df_filtered_icu['stay_id'])
+        return df_drips[['stay_id', 'starttime', 'endtime', *DRUGS, 'neq']].astype({'stay_id': 'int64', **{c: float for c in [*DRUGS, 'neq']}})
     df_inputevents = pd.read_csv('data/inputevents.csv.gz', parse_dates=['starttime', 'endtime'])
     df_inputevents = df_inputevents[df_inputevents['stay_id'].isin(df_filtered_icu['stay_id'])]
 
@@ -144,9 +137,18 @@ def medication_intervals(df_filtered_icu):
     return df_drips
 
 
-def write_lab_events(df_filtered_icu, out_dir, chunksize=5_000_000):
-    """lab_events.parquet: one row per unique blood draw (hadm_id, charttime) with its lab values and abnormal flags."""
+def write_lab_events(df_filtered_icu, out_dir, chunksize=5_000_000, query=None):
+    """lab_events.parquet: one row per unique blood draw (hadm_id, charttime) with its lab values and abnormal flags, from
+    the csv files or, when `query` is given, dataset/sql/labs.sql."""
     # ------------------ Lab events ------------------
+    if query is not None:
+        df_labevents = query('labs.sql', subject_ids=df_filtered_icu['subject_id'], hadm_ids=df_filtered_icu['hadm_id'])
+        abnormal = [c for c in LAB_COLUMNS if c.endswith('_abnormal')]
+        df_labevents = (df_labevents[['hadm_id', 'draw_id', 'charttime', *LAB_COLUMNS]]
+                        .astype({'hadm_id': 'int64', 'draw_id': 'int64', **{c: float for c in LAB_COLUMNS if c not in abnormal}, **{c: 'Int64' for c in abnormal}}))
+        df_labevents.to_parquet(out_dir / 'lab_events.parquet', index=False)
+        print(f"{len(df_labevents):,} lab draws from {df_labevents['hadm_id'].nunique()} admissions written to {out_dir}")
+        return
     # The full table has ~158M rows, so it is read in chunks and only the cohort's rows of the wanted labs are kept
     df_d_labitems = pd.read_csv('data/d_labitems.csv.gz', usecols=['itemid', 'label', 'fluid', 'category'])
     df_d_labitems = df_d_labitems[(df_d_labitems['fluid'] == 'Blood') & pd.MultiIndex.from_frame(df_d_labitems[['category', 'label']]).isin(list(LABS))]
@@ -374,23 +376,42 @@ def write_folds(out_dir, n_folds, seed, steps, min_target, length_quantile):
     print(f"fold columns written to {out_dir / 'static.parquet'}")
 
 
-def main(config='config/data/v1.yaml', folds_only=False, download_path=None):
+def bigquery_query(bq):
+    """query(sql_file, **ids) running dataset/sql/<sql_file> on physionet-data with the config's bigquery section; the
+    client signs in on the first query."""
+    client = None
+
+    def query(sql_file, **array_params):
+        nonlocal client
+        client = client or get_client(bq['project'])
+        return run_query(client, sql_file, array_params=array_params, template_params={'version': bq['version']},
+                         max_gb=bq.get('max_gb', 50))
+    return query
+
+
+def main(config='config/data/v1.yaml', folds_only=False, download_path=None, source=None):
     """Run the whole preprocessing with the data config at `config` (relative to the repository root), or only the fold
     assignment when folds_only. download_path, when given, replaces waveforms.download_path of the config ('none' = stream
-    from PhysioNet).
+    from PhysioNet). source, when given, replaces the config's source of the clinical tables: 'csv' = data/*.csv.gz,
+    'bigquery' = the dataset/sql queries on physionet-data (bigquery section of the config).
     """
     cfg = load_config(ROOT / config)
     wf = cfg['waveforms']
     if download_path is not None:
         wf['download_path'] = None if download_path.lower() == 'none' else download_path
+    source = source or cfg.get('source', 'csv')
+    if source not in ('csv', 'bigquery'):
+        raise ValueError(f"source must be 'csv' or 'bigquery', got {source!r}")
+    query = bigquery_query(cfg['bigquery']) if source == 'bigquery' else None
     out_dir = ROOT / cfg['paths']['out']
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if not folds_only:
-        meta, df_filtered_icu = load_cohort(wf)
-        df_icd_codes = diagnoses_by_admission(df_filtered_icu)
-        df_drips = medication_intervals(df_filtered_icu)
-        write_lab_events(df_filtered_icu, out_dir)
+        print(f"Clinical tables from {'BigQuery physionet-data.mimiciv_' + cfg['bigquery']['version'] if query else 'data/*.csv.gz'}")
+        meta, df_filtered_icu = load_cohort(wf, query)
+        df_icd_codes = diagnoses_by_admission(df_filtered_icu, query)
+        df_drips = medication_intervals(df_filtered_icu, query)
+        write_lab_events(df_filtered_icu, out_dir, query=query)
         write_waveforms(df_filtered_icu, meta, df_drips, df_icd_codes, wf, out_dir)
     write_folds(out_dir, **cfg['folds'])
 
@@ -401,5 +422,7 @@ if __name__ == '__main__':
     parser.add_argument('--folds-only', action='store_true', help='only (re)write the fold columns of static.parquet from the existing outputs')
     parser.add_argument('--download-path', default=None,
                         help="local copy of the mimic4wdb 'waves' folder, overrides waveforms.download_path; 'none' streams from PhysioNet")
+    parser.add_argument('--source', choices=['csv', 'bigquery'], default=None,
+                        help="clinical tables from data/*.csv.gz or the dataset/sql queries on BigQuery; overrides the config's source")
     args = parser.parse_args()
-    main(args.config, args.folds_only, args.download_path)
+    main(args.config, args.folds_only, args.download_path, args.source)
