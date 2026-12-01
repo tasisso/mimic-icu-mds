@@ -1,0 +1,16 @@
+extends: base.yaml                                 # is lab X abnormal at this blood draw? unit = one draw, bag = its lookback windows
+
+data:
+  lab:
+    lookback_windows: 60                            # windows before the draw that form its bag
+    gap_windows: 0                                  # windows skipped right before the draw
+    min_windows: 1                                  # drop draws with fewer recorded windows in the lookback
+  targets: all
+
+eval:
+  min_per_class: 20                                 # a lab counts toward the validation (epoch choice) and pooled macro only with >= 20 observed positive and negative units; all are still reported
+
+train:
+  batch_size: 16
+  epochs: 20
+  out: runs/{mode}/lab

@@ -1,0 +1,13 @@
+extends: medication.yaml                            # regression of the norepinephrine-equivalent rate (neq, mcg/kg/min) of a 60 s window, same window-level model and fold_medication split
+
+data:
+  targets: [neq]                                    # rate columns of windows.parquet (neq, or a drug of ehr_utils.DRUGS)
+  log_scale: 0.01                                   # target = log1p(rate / log_scale): 0 when off, 0.01 -> 0.69, 0.06 -> 1.9, 0.5 -> 3.9 (heavy right tail compressed)
+  infused_only: false                               # true = only windows with a nonzero rate (the dose given an infusion), false = every usable window (zeros included)
+
+eval:
+  metric: regression                                # within-subject Spearman correlation (subjects whose target varies), pooled R2 / MAE alongside
+
+train:
+  out: runs/{mode}/neq_regression                   # not medication's folder (this runs as --task medication)
+

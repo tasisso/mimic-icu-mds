@@ -1,0 +1,7 @@
+extends: base.yaml                                 # does the admission have phenotype X? unit = one admission, bag = windows across it
+
+data:
+  targets: all
+
+train:
+  out: runs/{mode}/icd

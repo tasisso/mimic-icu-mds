@@ -1,0 +1,18 @@
+extends: medication.yaml                            
+
+data:
+  targets: [norepinephrine]                             
+
+single:
+  n_blocks: 5                                       # a patient's windows in time order are cut into this many contiguous blocks
+  gap_windows: 30                                   # training windows within this many windows of the test block are left out
+  min_train: 20                                     # a fold is scored only if its training windows hold min_train per class
+  min_eval: 20                                      
+  max_train: 3000                                   # spaced training windows per fold
+  max_patients: null                                
+
+train:
+  mode: single
+  epochs: 6                                         # the last epoch is used (no validation block)
+  workers: 2
+  out: runs/{mode}/norepinephrine

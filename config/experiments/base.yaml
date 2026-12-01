@@ -1,0 +1,48 @@
+# Settings shared by the tasks; config/experiments/<task>.yaml extends this file and overrides what differs.
+data:
+  dir: data                                         # windows.parquet, static.parquet, lab_events.parquet; the h5 files are in <dir>/hdf5
+  fold_column: null                                 # column of static.parquet with each subject's fold (f = test, f + 1 = validation); null = fold_<task>
+  channels: [PLETH, II, ABP]                        # input channels, in order
+  max_nan_frac: 0.1                                 # a channel of a window is usable when at most this fraction of its samples is missing
+  std_min:                                          
+    PLETH: 1.0e-6                                   # PLETH and II: only rules out a flat line
+    II: 1.0e-6
+    ABP: 3.0                                        
+  cache_validity: true                              # cache each recording's usable windows in <dir>/_cache/window_validity
+  plausible_range:                                  # samples outside the range become missing before z-scoring
+    ABP: [20.0, 280.0]                              
+
+model:
+  filters: [16, 32, 32, 64, 64]
+  fusion_dim: 64
+  pooling: attention                                # attention | mean, over the windows of a bag
+  hidden: 32
+  dropout: 0.3
+  drop_probs:                                       # modality dropout: chance a present channel is hidden in a training window
+    PLETH: 0.1
+    II: 0.1
+    ABP: 0.3                                        
+
+bag:
+  n_windows: 16                                     # windows per bag, one from each of 16 equal slices of the unit's windows
+  bags_per_epoch: 4                                 # passes over the training units per epoch
+  eval_bags: 4                                      # fixed bags per unit in validation / test, predictions averaged
+
+eval:
+  metric: auroc                                     # auroc | within_subject
+
+train:
+  mode: multilabel                                  # multilabel = one model across subjects, one sigmoid per target | single = one model per patient (single_*.yaml)
+  test_fold: all                                    # a fold number, or 'all' = every fold, then the pooled evaluation
+  epochs: 20
+  batch_size: 8                                     # bags per step
+  epoch_size: null                                  # units drawn per epoch (with repeats); null = bags_per_epoch passes over all units
+  val_units: null                                   # fixed random subset of validation units scored each epoch; null = all
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  pos_weight: false                                 # weight positives by n_negative / n_positive per target
+  workers: 4
+  max_batches: null                                 # stop each epoch / evaluation after this many batches (quick check)
+  n_boot: 1000                                      # subject-level bootstrap resamples for the intervals
+  seed: 0
+  out: null                                         # output folder, {mode} = train.mode; null = runs/{mode}/<task>

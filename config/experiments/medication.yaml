@@ -1,0 +1,25 @@
+extends: base.yaml                                 
+
+data:
+  targets: [vasoactive, sedative, anticoagulant, antihypertensive, antiarrhythmic, diuretic]   # boolean columns of windows.parquet
+
+model:
+  filters: [32, 64, 64, 128, 128]                   # the window-level model of main.py (many windows per subject)
+  fusion_dim: 128
+  pooling: mean                                     # one window per bag, so pooling does nothing
+  hidden: 64
+
+bag:
+  n_windows: 1
+  bags_per_epoch: 1
+  eval_bags: 1
+
+eval:
+  metric: within_subject
+
+train:
+  epochs: 10
+  batch_size: 64
+  epoch_size: null                                 # a fraction of the ~260k training windows per epoch; null = all of them
+  val_units: null
+  out: runs/{mode}/medication
