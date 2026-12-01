@@ -1,0 +1,27 @@
+run_name: v1
+mimic_version: IV
+
+paths:
+  interim: data/prepro_tables
+  out: data
+
+bigquery:
+  project: even-terra-472417-n5 #your project-id
+  version: "3_1" #clinical table version: physionet-data.mimiciv_{version}_icu
+
+waveforms:
+  database: mimic4wdb
+  required_channels: [PLETH, II] #record layouts must contain
+  coi: [ABP, CVP, PAP, PLETH, I, II, III, V, AVR, RESP] #channels to resample/write (= waveform_utils.COI, in its order)
+  version: v0.1.0
+  resample_fs: 125
+  window_sec: 60 #window shape written to hdf5
+  min_recording_hrs: 0.5 #waveform recordings with fewer than 30 minutes are skipped
+  download_path: /u/project/jchiang/akosruda/Waveforms/mimic4/physionet.org/files/mimic4wdb/0.1.0/waves #your local copy, else PhysioNet over network
+
+folds: #subject-level split per task -> fold_medication / fold_lab / fold_icd in static.parquet
+  n_folds: 5
+  seed: 0
+  steps: 100000 #move / swap steps of the balancing
+  min_target: 5 #a count's fold deviation is relative to max(its mean fold total, min_target)
+  length_quantile: 0.75 #long recording = more windows than this quantile of the subjects (for stratification)
