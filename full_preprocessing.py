@@ -2,6 +2,7 @@
 
     python full_preprocessing.py                  # everything below
     python full_preprocessing.py --folds-only     # only rewrite the split/fold columns of static.parquet
+    python full_preprocessing.py --download-path /path/to/mimic4wdb/0.1.0/waves   # or 'none' to stream from PhysioNet
 
 Writes to paths.out (data/):
     hdf5/p<subject>_<record>.h5   one file per recording: one float32 dataset per channel of waveforms.coi that has data,
@@ -31,11 +32,18 @@ ROOT = Path(__file__).resolve().parent
 
 
 def load_config(path):
+    """Read a YAML config file into a dict."""
     with open(path) as f:
         return yaml.safe_load(f)
 
 
 def window_rates(starts, window_sec, meds_stay, cols):
+    """Highest rate of each column of `cols` during each window of one recording.
+
+    starts: window start times, window_sec apart. meds_stay: the stay's rows of medication_intervals (starttime,
+    endtime and one rate column per drug). A window takes the maximum over every interval that overlaps it, 0 where
+    nothing is infused. Returns a DataFrame of shape (len(starts), len(cols)).
+    """
     out = np.zeros((len(starts), len(cols)))
     if not meds_stay.empty:
         ref = starts[0]
@@ -269,6 +277,7 @@ def balance_folds(totals, folds, n_folds, weights, steps, seed, min_target):
     fold_totals = np.stack([X[folds == k].sum(0) for k in range(n_folds)])
 
     def cost(t):
+        """Weighted squared deviation of the fold totals `t` from the target, relative to the scale."""
         return float((w * ((t - target) / scale) ** 2).sum())
 
     best = cost(fold_totals)
@@ -365,9 +374,15 @@ def write_folds(out_dir, n_folds, seed, steps, min_target, length_quantile):
     print(f"fold columns written to {out_dir / 'static.parquet'}")
 
 
-def main(config='config/data/v1.yaml', folds_only=False):
+def main(config='config/data/v1.yaml', folds_only=False, download_path=None):
+    """Run the whole preprocessing with the data config at `config` (relative to the repository root), or only the fold
+    assignment when folds_only. download_path, when given, replaces waveforms.download_path of the config ('none' = stream
+    from PhysioNet).
+    """
     cfg = load_config(ROOT / config)
     wf = cfg['waveforms']
+    if download_path is not None:
+        wf['download_path'] = None if download_path.lower() == 'none' else download_path
     out_dir = ROOT / cfg['paths']['out']
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -384,5 +399,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', default='config/data/v1.yaml', help='data config, relative to the repository root')
     parser.add_argument('--folds-only', action='store_true', help='only (re)write the fold columns of static.parquet from the existing outputs')
+    parser.add_argument('--download-path', default=None,
+                        help="local copy of the mimic4wdb 'waves' folder, overrides waveforms.download_path; 'none' streams from PhysioNet")
     args = parser.parse_args()
-    main(args.config, args.folds_only)
+    main(args.config, args.folds_only, args.download_path)

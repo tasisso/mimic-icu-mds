@@ -1,3 +1,13 @@
+"""Read MIMIC-IV Waveform Database records and write them as resampled HDF5 files.
+
+Records are read from PhysioNet with wfdb, or from a local copy of the dataset's `waves` folder.
+
+    extract_metadata        list the records with their timing, segments and samples per channel of interest
+    write_record_h5         stream one record segment by segment (stream_waveform_chunks), keep one source signal per
+                            channel of interest (COI_MAP), resample it to TARGET_FS and write one dataset per channel,
+                            one HDF5 chunk per window
+"""
+
 import json
 import wfdb
 import os
@@ -38,22 +48,29 @@ def build_signal_map(coi):
     return {ch: i for i, ch in enumerate(coi)}
 
 def normalize_channel(name):
+    """WFDB signal name -> normalized channel of COI_MAP (e.g. 'ART' -> 'ABP'); None when it is not a channel of interest."""
     return COI_MAP.get(name.upper())
 
 def nan_fraction(x):
+    """Fraction of NaN samples in `x` (1.0 for an empty array)."""
     return float(np.isnan(x).mean()) if len(x) else 1.0
 
 
 def record_dir_for(subject_dir, record_id, download_path=None):
+    """Directory of one record: its PhysioNet path (subject_dir/record_id), or the same path under download_path for a
+    local copy of the `waves` folder.
+    """
     rel = subject_dir.rstrip('/') + '/' + str(record_id)
     return rel if not download_path else os.path.join(download_path, rel.split('/waves/', 1)[1])
 
 
 def read_header(name, record_dir, local=False):
+    """WFDB header of the record or segment `name`, from PhysioNet (pn_dir) or from a local folder when local=True."""
     return wfdb.rdheader(os.path.join(record_dir, name)) if local else wfdb.rdheader(name, pn_dir=record_dir)
 
 
 def read_record(name, record_dir, local=False, **kwargs):
+    """WFDB record or segment `name`, from PhysioNet or from a local folder when local=True; kwargs go to wfdb.rdrecord."""
     return wfdb.rdrecord(os.path.join(record_dir, name), **kwargs) if local else wfdb.rdrecord(name, pn_dir=record_dir, **kwargs)
 
 

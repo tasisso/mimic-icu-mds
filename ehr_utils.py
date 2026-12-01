@@ -51,6 +51,7 @@ DRUG_GROUPS = list(dict.fromkeys(d['group'] for d in DRUGS.values()))
 
 
 def drugs_in(*groups):
+    """Names of the DRUGS that belong to any of `groups`, e.g. drugs_in('vasoactive')."""
     return [n for n, d in DRUGS.items() if d['group'] in groups]
 
 
@@ -78,6 +79,9 @@ NEQ_WEIGHTS = {'norepinephrine': 1.0, 'epinephrine': 1.0, 'dopamine': 0.01, 'phe
 
 
 def norepinephrine_equivalent(grid):
+    """Norepinephrine-equivalent dose per row of `grid` (one standardized rate column per drug, NaN = not
+    infused), the sum of the rates weighted by NEQ_WEIGHTS.
+    """
     return sum(w * grid[d].fillna(0) for d, w in NEQ_WEIGHTS.items() if d in grid)
 
 
@@ -123,6 +127,7 @@ LAB_COLUMNS = [c for alias in LABS.values() for c in (alias, f'{alias}_abnormal'
 
 # ---- ICD phenotypes: an admission has the phenotype if any of its ICD-10 codes starts with one of the prefixes ----
 def codes(letter, first, last):
+    """ICD-10 category prefixes from letter+first to letter+last, zero-padded: codes('I', 5, 8) -> ('I05', 'I06', 'I07', 'I08')."""
     return tuple(f'{letter}{i:02d}' for i in range(first, last + 1))
 
 
@@ -169,6 +174,7 @@ def phenotypes_from_static(static):
     return pd.DataFrame({name: adm.map(lambda cs, p=prefixes: any(c.startswith(p) for c in cs)) for name, prefixes in PHENOTYPES.items()})
 
 def group_ethnicity(race):
+    """MIMIC-IV admissions.race strings -> WHITE, BLACK, HISPANIC/LATINO, ASIAN, OTHER or UNKNOWN (Series, same index)."""
     race = pd.Series(race)
     groups = [
         (race.eq('WHITE') | race.str.startswith('WHITE - ', na=False) | race.eq('PORTUGUESE'), 'WHITE'),

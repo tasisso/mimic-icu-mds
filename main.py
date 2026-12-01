@@ -1,13 +1,13 @@
 """Train and evaluate one prediction task from waveform windows. The task is the only required argument:
 
-    python train.py --task medication     # is a drug group infused in this 60 s window?        (window-level)
-    python train.py --task lab            # is lab X abnormal at this blood draw?                (lookback windows of the draw)
-    python train.py --task icd            # does the admission have phenotype X (ICD-10 codes)?  (all windows of the stay)
+    python main.py --task medication     # is a drug group infused in this 60 s window?        (window-level)
+    python main.py --task lab            # is lab X abnormal at this blood draw?                (lookback windows of the draw)
+    python main.py --task icd            # does the admission have phenotype X (ICD-10 codes)?  (all windows of the stay)
 
-    python train.py --task icd --set train.test_fold=all     # every fold, then the pooled evaluation
-    python train.py --task icd --pool-only                   # pool folds already trained
+    python main.py --task icd --set train.test_fold=all     # every fold, then the pooled evaluation
+    python main.py --task icd --pool-only                   # pool folds already trained
 
-Settings are in config/experiments/<task>.yaml (which extends _base.yaml); --set section.key=value overrides one. All tasks
+Settings are in config/experiments/<task>.yaml (which extends base.yaml); --set section.key=value overrides one. All tasks
 share the model (models/base_cnn.BagClassifier: early-fusion CNN, pooling over the bag, MLP head, one logit per target,
 masked BCE) and the loop; they differ in the unit and bag sampling (dataset/dataset.py) and the metric:
 
@@ -16,7 +16,7 @@ masked BCE) and the loop; they differ in the unit and bag sampling (dataset/data
     lab, icd    AUROC per target over the observed units, interval = subject-level bootstrap, next to a
                 demographics-only logistic regression (age group, ethnicity, gender) that the waveform model has to beat.
 
-    python train.py --task medication --config config/experiments/neq_regression.yaml   # regress a rate (neq) instead of classifying
+    python main.py --task medication --config config/experiments/neq_regression.yaml   # regress a rate (neq) instead of classifying
 
 eval.metric: regression (medication only) turns the window-level task into regression: the target is log1p(rate / data.log_scale) of the
 data.targets columns, the head output is used as is (no sigmoid), the loss is mse, and the metric is the within-subject
@@ -29,8 +29,8 @@ evaluation scores every unit once, by a model that did not train on it.
 
 train.mode=single (medication classification only) trains one model per patient for one target, against a time-only 1-NN:
 
-    python train.py --task medication --config config/experiments/single_vasoactive.yaml
-    python train.py --task medication --config config/experiments/single_norepinephrine.yaml
+    python main.py --task medication --config config/experiments/single_vasoactive.yaml
+    python main.py --task medication --config config/experiments/single_norepinephrine.yaml
 
     Patients: those with usable windows both with and without the target. Their windows, in time order, are cut into
     single.n_blocks contiguous blocks (dataset.time_blocks, no validation block); each block is the test set once, with
@@ -72,10 +72,15 @@ from models.base_cnn import BagClassifier, EarlyFusionEncoder
 
 # ---- config ------------------------------------------------------------------------------------
 def merge(base, over):
+    """Recursive dict merge: the values of `over` replace those of `base`, nested dicts are merged key by key."""
     return {k: merge(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v for k, v in {**base, **over}.items()}
 
 
 def load_config(path, overrides):
+    """Experiment config at `path` with its `extends` chain resolved and the --set overrides applied.
+
+    overrides: 'section.key=value' strings, the value parsed as YAML. Raises KeyError for a key that does not exist.
+    """
     path = Path(path)
     cfg = yaml.safe_load(path.read_text())
     if 'extends' in cfg:
@@ -94,6 +99,7 @@ def load_config(path, overrides):
 
 # ---- training ----------------------------------------------------------------------------------
 def get_device():
+    """Apple MPS when available, else CPU."""
     return torch.device('mps' if torch.backends.mps.is_available() else 'cpu')
 
 
@@ -107,18 +113,24 @@ def masked_bce_with_logits(logits, y, observed, pos_weight=None):
 
 
 def masked_regression_loss(pred, y, observed):
+    """Mean squared error over the observed (unit, target) entries only; 0 when nothing in the batch is observed."""
     loss = (pred - y) ** 2
     observed = observed.to(loss.dtype)
     return (loss * observed).sum() / observed.sum().clamp(min=1)
 
 
 def forward(model, batch, device, cols):
+    """Move a batch to `device` and run the model -> (outputs, y, observed), the targets restricted to the columns `cols`."""
     b = {k: v.to(device) for k, v in batch.items()}
     return (model(b['x'], b['present'], b['mask']),
             b['y'][:, cols], b['observed'][:, cols])
 
 
 def train_epoch(model, loader, optimizer, device, cols, pos_weight, max_batches=None, loss_fn=None):
+    """One training pass over `loader` (at most max_batches batches), gradients clipped at norm 1 -> mean loss per unit.
+
+    loss_fn: (outputs, y, observed) -> loss; None = masked BCE with pos_weight.
+    """
     model.train()
     total, n = 0.0, 0
     for i, batch in enumerate(loader):
@@ -156,6 +168,7 @@ def predict(model, loader, device, cols, names, max_batches=None, regression=Fal
 
 # ---- metrics -----------------------------------------------------------------------------------
 def auroc(y, p):
+    """Area under the ROC curve, or NaN when `y` holds only one class."""
     return roc_auc_score(y, p) if len(np.unique(y)) == 2 else np.nan
 
 
@@ -221,10 +234,14 @@ def score(pred, names, metric, min_per_class=0):
 
 
 def interval(boots):
+    """Percentile 95% interval of bootstrap values; NaN when there are 20 or fewer."""
     return [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))] if len(boots) > 20 else [np.nan, np.nan]
 
 
 def summarize_within(sa, names, n_boot, seed, col='auroc'):
+    """Per target, the mean over subjects of column `col` of `sa` (subject_auroc or subject_spearman output) with a
+    subject bootstrap 95% interval, plus the macro mean over targets.
+    """
     rng = np.random.default_rng(seed)
     out = {}
     for n in names:
@@ -277,6 +294,7 @@ def demographic_baseline(train, test, names):
 
 
 def print_summary(summaries, title, metric):
+    """Print each target's value and interval for every model in `summaries` (e.g. waveform and demographics), then the macro."""
     kind = {'within_subject': 'within-subject AUROC (subjects with both classes)',
             'regression': 'within-subject Spearman correlation (subjects whose target varies)'}.get(metric, 'AUROC over observed units')
     print(f"{title}: {kind}, mean [95% subject bootstrap]")
@@ -294,6 +312,7 @@ def print_summary(summaries, title, metric):
 
 
 def print_regression(pooled, title):
+    """Print the regression_pooled metrics of every target."""
     print(f"{title}: pooled over all windows (subjects together)")
     for n, d in pooled.items():
         print(f"  {n:24s} R2 {d['r2']:.3f} | Pearson {d['pearson']:.3f} | Spearman {d['spearman']:.3f} | RMSE {d['rmse']:.4f} | MAE {d['mae']:.4f}"
@@ -302,6 +321,7 @@ def print_regression(pooled, title):
 
 # ---- one fold ----------------------------------------------------------------------------------
 def make_loader(dataset, cfg, train, seed):
+    """DataLoader over a BagDataset: BagSampler indices when training, every bag in order otherwise."""
     t = cfg['train']
     kwargs = (dict(sampler=BagSampler(dataset.n_units, cfg['bag']['bags_per_epoch'], t['epoch_size'], seed), drop_last=True)
               if train else dict(shuffle=False))
@@ -309,6 +329,7 @@ def make_loader(dataset, cfg, train, seed):
 
 
 def build_model(cfg, n_outputs, device):
+    """BagClassifier with an EarlyFusionEncoder built from the config's model and data sections, seeded with train.seed."""
     m = cfg['model']
     torch.manual_seed(cfg['train']['seed'])
     encoder = EarlyFusionEncoder(channels=cfg['data']['channels'], drop_probs=m['drop_probs'], filters=tuple(m['filters']),
@@ -363,6 +384,11 @@ def train_model(cfg, device, train, val, test, cols, names, out, tag):
 
 
 def run_fold(cfg, task, windows, static, splits, aux, fold, root):
+    """Train and test one fold under root/fold<k>.
+
+    Writes config.json, best_joint.pt, history_joint.json, test_predictions.parquet and the files of the metric
+    (subject_auroc / subject_spearman / test_predictions_demographics), then prints the fold's summary.
+    """
     t, names = cfg['train'], cfg['data']['targets']
     out = root / f'fold{fold}'
     out.mkdir(parents=True, exist_ok=True)
@@ -397,6 +423,9 @@ def run_fold(cfg, task, windows, static, splits, aux, fold, root):
 
 
 def pool_folds(root, cfg):
+    """Pool the test predictions of every finished fold under `root` into pooled.json (plus regression_pooled.json for
+    regression) and print the summary.
+    """
     t, names, metric = cfg['train'], cfg['data']['targets'], cfg['eval']['metric']
     dirs = sorted(d for d in root.glob('fold*') if (d / 'test_predictions.parquet').exists())
     if not dirs:
@@ -443,6 +472,7 @@ def patient_folds(own, static, y, s):
 
 
 def subset_units(u, idx):
+    """The units of make_units output `u` at the indices `idx`."""
     return {k: [v[i] for i in idx] if k == 'rows' else v[idx] for k, v in u.items()}
 
 
@@ -544,6 +574,7 @@ def pool_single(root, cfg):
     rng = np.random.default_rng(t['seed'])
 
     def mean_ci(v):
+        """Mean of the non-NaN values of `v` with a patient bootstrap 95% interval."""
         v = v[~np.isnan(v)]
         return {'value': float(v.mean()), 'ci95': interval([v[rng.integers(0, len(v), len(v))].mean() for _ in range(t['n_boot'])]), 'n': len(v)}
 
@@ -567,6 +598,7 @@ def pool_single(root, cfg):
 
 
 def main():
+    """Command-line entry point: parse the arguments, load the config and run the task (see the module docstring)."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--task', required=True, choices=TASKS)
     p.add_argument('--config', default=None, help='default config/experiments/<task>.yaml')

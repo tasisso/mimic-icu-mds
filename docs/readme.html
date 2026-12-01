@@ -1,0 +1,348 @@
+<title>mimic-icu-mds</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: bedside-monitor header strip with live traces, then a single reading column; tables and code scroll in their own frames. */
+:root {
+  --bg: #f4f6f7;
+  --surface: #ffffff;
+  --fg: #142026;
+  --muted: #56666e;
+  --line: #d9e0e3;
+  --accent: #0d6b72;
+  --accent-soft: #e2f0f0;
+  --code-bg: #eaeff1;
+  --monitor: #0e181d;
+  --monitor-fg: #d8e4e8;
+  --monitor-muted: #7c9099;
+  --ch-ii: #3fcf7a;
+  --ch-pleth: #4cc6e6;
+  --ch-abp: #ef5a5a;
+  --f-display: "Instrument Sans", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1619; --surface: #151f23; --fg: #e3eaed; --muted: #94a5ac; --line: #263439;
+    --accent: #5cc3c9; --accent-soft: #17343a; --code-bg: #1b282d;
+    --monitor: #081014; --monitor-fg: #d8e4e8; --monitor-muted: #6f848d;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1619; --surface: #151f23; --fg: #e3eaed; --muted: #94a5ac; --line: #263439;
+  --accent: #5cc3c9; --accent-soft: #17343a; --code-bg: #1b282d;
+  --monitor: #081014; --monitor-fg: #d8e4e8; --monitor-muted: #6f848d;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 16px; line-height: 1.6; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+code { font-family: var(--f-mono); font-size: 0.86em; background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; overflow-wrap: anywhere; }
+
+/* Monitor hero */
+.hero { background: var(--monitor); color: var(--monitor-fg); margin-top: calc(-1 * env(safe-area-inset-top, 0px)); padding-top: calc(env(safe-area-inset-top, 0px) + 2.5rem); padding-bottom: 2rem; }
+.wrap { max-width: 980px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.eyebrow { font-family: var(--f-mono); font-size: 0.75rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--monitor-muted); }
+.hero h1 { font-family: var(--f-display); font-weight: 700; font-size: clamp(2.2rem, 6vw, 3.6rem); line-height: 1.05; margin: 0.4rem 0 0.8rem; letter-spacing: -0.02em; text-wrap: balance; }
+.hero p.lede { max-width: 62ch; color: var(--monitor-fg); opacity: 0.88; margin: 0 0 1.75rem; font-size: 1.05rem; }
+.traces { display: grid; gap: 4px; border-top: 1px solid #1f2d33; border-bottom: 1px solid #1f2d33; padding-block: 10px; }
+.trace { display: grid; grid-template-columns: 4.5rem 1fr 4.5rem; align-items: center; gap: 12px; }
+.trace .lab { font-family: var(--f-mono); font-size: 0.78rem; font-weight: 500; }
+.trace .val { font-family: var(--f-mono); font-size: 0.72rem; color: var(--monitor-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.trace svg { width: 100%; height: 38px; display: block; overflow: visible; }
+.trace polyline { fill: none; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.t-ii .lab { color: var(--ch-ii); } .t-ii polyline { stroke: var(--ch-ii); }
+.t-pleth .lab { color: var(--ch-pleth); } .t-pleth polyline { stroke: var(--ch-pleth); }
+.t-abp .lab { color: var(--ch-abp); } .t-abp polyline { stroke: var(--ch-abp); }
+.specs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-top: 1.5rem; background: #1f2d33; border: 1px solid #1f2d33; border-radius: 6px; overflow: hidden; }
+.spec { background: var(--monitor); padding: 0.8rem 1rem; }
+.spec b { display: block; font-family: var(--f-display); font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--monitor-fg); line-height: 1.2; }
+.spec span { font-size: 0.78rem; color: var(--monitor-muted); }
+@media (max-width: 640px) {
+  .specs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trace { grid-template-columns: 3.4rem 1fr; }
+  .trace .val { display: none; }
+}
+
+/* Pipeline nav */
+.pipeline { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface); }
+.pipeline ol { list-style: none; margin: 0 auto; display: flex; gap: 0; overflow-x: auto; padding-block: 0; }
+.pipeline li { display: flex; align-items: center; flex: 0 0 auto; }
+.pipeline li + li::before { content: "→"; color: var(--muted); padding: 0 0.6rem; font-size: 0.9rem; }
+.pipeline a { display: block; padding: 0.85rem 0.2rem; text-decoration: none; color: var(--fg); font-family: var(--f-display); font-weight: 500; font-size: 0.95rem; white-space: nowrap; }
+.pipeline a .n { font-family: var(--f-mono); font-size: 0.72rem; color: var(--accent); margin-right: 0.35rem; }
+.pipeline a:hover { color: var(--accent); }
+
+/* Content */
+main { padding-block: 2.5rem 4rem; }
+section { display: grid; gap: 1rem; padding-block: 2rem; border-bottom: 1px solid var(--line); scroll-margin-top: 4rem; min-width: 0; }
+section:last-child { border-bottom: 0; }
+h2 { font-family: var(--f-display); font-weight: 600; font-size: 1.65rem; margin: 0; letter-spacing: -0.01em; display: flex; align-items: baseline; gap: 0.6rem; text-wrap: balance; }
+h2 .n { font-family: var(--f-mono); font-size: 0.8rem; font-weight: 500; color: var(--accent); letter-spacing: 0.05em; }
+h3 { font-family: var(--f-display); font-weight: 600; font-size: 1.12rem; margin: 0.75rem 0 0; text-wrap: balance; }
+p { margin: 0; max-width: 68ch; }
+.muted { color: var(--muted); }
+
+.cmd { display: flex; align-items: stretch; background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.cmd pre { margin: 0; padding: 0.7rem 0.9rem; overflow-x: auto; flex: 1; min-width: 0; font-family: var(--f-mono); font-size: 0.88rem; }
+.cmd pre::before { content: "$ "; color: var(--muted); user-select: none; }
+.cmd button { flex: 0 0 auto; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted); font-family: var(--f-mono); font-size: 0.75rem; padding: 0 0.9rem; cursor: pointer; border-radius: 0 6px 6px 0; }
+.cmd button:hover { color: var(--accent); background: var(--accent-soft); }
+.cmds { display: grid; gap: 0.5rem; }
+
+.callout { display: flex; gap: 0.75rem; background: var(--accent-soft); border-radius: 6px; padding: 0.85rem 1rem; max-width: 68ch; }
+.callout strong { font-family: var(--f-display); }
+
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+@media (max-width: 720px) { .two { grid-template-columns: 1fr; } }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 1.1rem 1.2rem; display: grid; gap: 0.6rem; align-content: start; min-width: 0; }
+.panel h3 { margin: 0; display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; align-items: baseline; }
+.tag { font-family: var(--f-mono); font-size: 0.72rem; font-weight: 400; color: var(--muted); }
+.files { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.files code { font-size: 0.78rem; }
+.group-label { font-family: var(--f-mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); }
+ul.plain { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.3rem; }
+
+.table-frame { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+th { font-family: var(--f-mono); font-weight: 500; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); background: var(--bg); white-space: nowrap; }
+td code { white-space: nowrap; }
+td.task { font-family: var(--f-display); font-weight: 600; white-space: nowrap; }
+.unit { display: block; }
+.target { display: block; color: var(--muted); font-size: 0.86rem; }
+.pill { display: inline-block; font-family: var(--f-mono); font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+
+.config-hint { font-family: var(--f-mono); font-size: 0.82rem; background: var(--surface); border: 1px dashed var(--line); border-radius: 6px; padding: 0.7rem 0.9rem; overflow-x: auto; }
+.config-hint .k { color: var(--accent); }
+.config-hint .c { color: var(--muted); }
+
+.tree { font-family: var(--f-mono); font-size: 0.86rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.9rem 1.1rem; overflow-x: auto; white-space: pre; line-height: 1.7; margin: 0; }
+.tree .c { color: var(--muted); }
+
+footer { border-top: 1px solid var(--line); padding-block: 1.5rem 2.5rem; color: var(--muted); font-size: 0.85rem; }
+footer p { max-width: none; }
+
+@media (prefers-reduced-motion: reduce) { .trace polyline { animation: none !important; } }
+</style>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">MIMIC-IV · Waveform Database v0.1.0 · Clinical v2.2</div>
+    <h1>mimic-icu-mds</h1>
+    <p class="lede">Bedside ICU waveforms linked to the MIMIC-IV record. One pipeline cuts PLETH, ECG and arterial pressure into 60-second windows, then trains CNNs to read active infusions, abnormal labs and ICD-10 phenotypes from the signal alone.</p>
+
+    <div class="traces" aria-hidden="true">
+      <div class="trace t-ii"><span class="lab">II</span><svg viewBox="0 0 600 38" preserveAspectRatio="none"><polyline id="tr-ii"></polyline></svg><span class="val">ECG</span></div>
+      <div class="trace t-pleth"><span class="lab">PLETH</span><svg viewBox="0 0 600 38" preserveAspectRatio="none"><polyline id="tr-pleth"></polyline></svg><span class="val">SpO₂</span></div>
+      <div class="trace t-abp"><span class="lab">ABP</span><svg viewBox="0 0 600 38" preserveAspectRatio="none"><polyline id="tr-abp"></polyline></svg><span class="val">mmHg</span></div>
+    </div>
+
+    <div class="specs">
+      <div class="spec"><b>125 Hz</b><span>resampled rate</span></div>
+      <div class="spec"><b>60 s</b><span>window length</span></div>
+      <div class="spec"><b>10</b><span>channels written</span></div>
+      <div class="spec"><b>5-fold</b><span>split by subject</span></div>
+    </div>
+  </div>
+</header>
+
+<nav class="pipeline" aria-label="Sections">
+  <div class="wrap">
+    <ol>
+      <li><a href="#setup"><span class="n">01</span>Setup</a></li>
+      <li><a href="#data"><span class="n">02</span>Data</a></li>
+      <li><a href="#preprocessing"><span class="n">03</span>Preprocessing</a></li>
+      <li><a href="#experiments"><span class="n">04</span>Experiments</a></li>
+      <li><a href="#output"><span class="n">05</span>Output</a></li>
+    </ol>
+  </div>
+</nav>
+
+<main class="wrap">
+  <section id="setup">
+    <h2><span class="n">01</span>Setup</h2>
+    <p>Create the conda environment from the repository root, then activate it.</p>
+    <div class="cmds">
+      <div class="cmd"><pre>conda env create -f environment.yml</pre><button type="button" data-copy="conda env create -f environment.yml">Copy</button></div>
+      <div class="cmd"><pre>conda activate mimic-iv</pre><button type="button" data-copy="conda activate mimic-iv">Copy</button></div>
+    </div>
+  </section>
+
+  <section id="data">
+    <h2><span class="n">02</span>Data</h2>
+    <div class="callout"><p><strong>Credentialed access required.</strong> Both datasets are distributed through PhysioNet and need an approved, credentialed account.</p></div>
+
+    <div class="two">
+      <div class="panel">
+        <h3>MIMIC-IV clinical tables <span class="tag">v2.2</span></h3>
+        <p class="muted">Download these files and place them under <code>data/</code>.</p>
+        <div class="group-label">hosp</div>
+        <div class="files">
+          <code>patients.csv.gz</code><code>admissions.csv.gz</code><code>diagnoses_icd.csv.gz</code><code>d_icd_diagnoses.csv.gz</code><code>labevents.csv.gz</code><code>d_labitems.csv.gz</code>
+        </div>
+        <div class="group-label">icu</div>
+        <div class="files"><code>icustays.csv.gz</code><code>inputevents.csv.gz</code></div>
+      </div>
+
+      <div class="panel">
+        <h3>MIMIC-IV Waveform Database <span class="tag">mimic4wdb v0.1.0</span></h3>
+        <p class="muted">Recordings come from the <a href="https://physionet.org/content/mimic4wdb/0.1.0/" target="_blank" rel="noopener">MIMIC-IV Waveform Database</a>. Point the config at a local copy, or stream from PhysioNet.</p>
+        <div class="config-hint"><span class="c"># config/data/v1.yaml</span><br>waveforms:<br>&nbsp;&nbsp;<span class="k">download_path</span>: path/to/mimic4wdb/0.1.0/waves<br>&nbsp;&nbsp;<span class="c"># or null → stream records with wfdb</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="preprocessing">
+    <h2><span class="n">03</span>Preprocessing</h2>
+    <p>The wrapper script checks the inputs, activates the conda environment, runs <code>full_preprocessing.py</code> and logs to <code>logs/</code>. Use <code>--stream</code> instead of <code>--waves</code> to read from PhysioNet, or <code>--folds-only</code> to recompute the subject folds.</p>
+    <div class="cmds">
+      <div class="cmd"><pre>scripts/check_data.sh</pre><button type="button" data-copy="scripts/check_data.sh">Copy</button></div>
+      <div class="cmd"><pre>scripts/preprocess.sh --waves /path/to/mimic4wdb/0.1.0/waves</pre><button type="button" data-copy="scripts/preprocess.sh --waves /path/to/mimic4wdb/0.1.0/waves">Copy</button></div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th>Output</th><th>Contents</th></tr></thead>
+        <tbody>
+          <tr><td><code>hdf5/p&lt;subject&gt;_&lt;record&gt;.h5</code></td><td>One file per recording. One float32 dataset per channel of <code>waveforms.coi</code> that has data, resampled to 125 Hz; chunk <i>k</i> is window <i>k</i>.</td></tr>
+          <tr><td><code>windows.parquet</code></td><td>One row per 60 s window: the standardized rate of every drug and <code>neq</code>, plus one flag per drug group.</td></tr>
+          <tr><td><code>static.parquet</code></td><td>One row per recording: ids, start time, channels, demographics, ICD-10 codes and the per-task subject folds <code>fold_medication</code>, <code>fold_lab</code>, <code>fold_icd</code>.</td></tr>
+          <tr><td><code>lab_events.parquet</code></td><td>One row per unique blood draw: value and abnormal flag per label.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="experiments">
+    <h2><span class="n">04</span>Experiments</h2>
+    <p>Everything runs through <code>main.py</code>. Each config in <code>config/experiments/</code> extends <code>base.yaml</code>, and any setting can be overridden on the command line.</p>
+    <div class="cmd"><pre>python main.py --task lab --set train.epochs=5</pre><button type="button" data-copy="python main.py --task lab --set train.epochs=5">Copy</button></div>
+
+    <h3>Multi-subject: one model across subjects</h3>
+    <p class="muted">Each task runs 5-fold cross-validation over subjects.</p>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th>Task</th><th>Command</th><th>Unit / target</th><th>Metric</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="task">Medication</td>
+            <td><code>python main.py --task medication</code></td>
+            <td><span class="unit">One window</span><span class="target">6 infusion categories</span></td>
+            <td><span class="pill">within-subject AUROC</span></td>
+          </tr>
+          <tr>
+            <td class="task">Lab</td>
+            <td><code>python main.py --task lab</code></td>
+            <td><span class="unit">One blood draw (its 60 lookback windows)</span><span class="target">34 abnormal-flag labels</span></td>
+            <td><span class="pill">AUROC over draws</span><span class="target">vs demographics baseline</span></td>
+          </tr>
+          <tr>
+            <td class="task">ICD</td>
+            <td><code>python main.py --task icd</code></td>
+            <td><span class="unit">One admission</span><span class="target">31 ICD-10 phenotypes</span></td>
+            <td><span class="pill">AUROC over admissions</span><span class="target">vs demographics baseline</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Single-subject: one model per patient</h3>
+    <p class="muted">A CNN per patient, trained on 5 contiguous time blocks with a 30-window gap and compared against a time-only 1-NN, for patients with windows both on and off the drug.</p>
+    <div class="cmds">
+      <div class="cmd"><pre>python main.py --task medication --config config/experiments/single_vasoactive.yaml</pre><button type="button" data-copy="python main.py --task medication --config config/experiments/single_vasoactive.yaml">Copy</button></div>
+      <div class="cmd"><pre>python main.py --task medication --config config/experiments/single_norepinephrine.yaml</pre><button type="button" data-copy="python main.py --task medication --config config/experiments/single_norepinephrine.yaml">Copy</button></div>
+    </div>
+  </section>
+
+  <section id="output">
+    <h2><span class="n">05</span>Output</h2>
+    <p>Results land in a folder per training mode and task, where the mode is <code>train.mode</code> (<code>multilabel</code> or <code>single</code>).</p>
+<pre class="tree">runs/
+└── &lt;mode&gt;/
+    └── &lt;task&gt;/
+        └── train.out   <span class="c"># training log and results</span></pre>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Some SQL in <code>data/sql/</code> is adapted from <a href="https://github.com/MIT-LCP/mimic-code" target="_blank" rel="noopener">MIT-LCP/mimic-code</a> (MIT). See <code>THIRD_PARTY_NOTICES.md</code>.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // Synthetic illustrative traces (not patient data).
+  const W = 600, H = 38, N = 300;
+  const shapes = {
+    'tr-ii': t => { // ECG lead II: P, QRS, T
+      const p = t % 1;
+      let y = 0.04 * Math.exp(-Math.pow((p - 0.15) / 0.03, 2));
+      y += -0.08 * Math.exp(-Math.pow((p - 0.27) / 0.008, 2));
+      y += 0.95 * Math.exp(-Math.pow((p - 0.30) / 0.01, 2));
+      y += -0.2 * Math.exp(-Math.pow((p - 0.325) / 0.01, 2));
+      y += 0.18 * Math.exp(-Math.pow((p - 0.55) / 0.05, 2));
+      return y;
+    },
+    'tr-pleth': t => {
+      const p = (t + 0.1) % 1;
+      return 0.85 * Math.exp(-Math.pow((p - 0.3) / 0.11, 2)) + 0.25 * Math.exp(-Math.pow((p - 0.58) / 0.08, 2)) + 0.05;
+    },
+    'tr-abp': t => {
+      const p = (t + 0.06) % 1;
+      const sys = p < 0.32 ? Math.sin(Math.PI * p / 0.32 * 0.5) : Math.exp(-(p - 0.32) * 3.2);
+      const notch = -0.12 * Math.exp(-Math.pow((p - 0.4) / 0.02, 2)) + 0.08 * Math.exp(-Math.pow((p - 0.44) / 0.03, 2));
+      return 0.15 + 0.75 * sys + notch;
+    }
+  };
+  const beats = 6;
+  let offset = 0;
+  function draw() {
+    for (const id in shapes) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      const pts = [];
+      for (let i = 0; i <= N; i++) {
+        const t = (i / N) * beats + offset;
+        const y = H - 3 - shapes[id](t) * (H - 6);
+        pts.push((i / N * W).toFixed(1) + ',' + y.toFixed(1));
+      }
+      el.setAttribute('points', pts.join(' '));
+    }
+  }
+  draw();
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reduce) {
+    let last = performance.now();
+    (function tick(now) {
+      offset += (now - last) / 1000 * 1.2; // ~72 bpm
+      last = now;
+      draw();
+      requestAnimationFrame(tick);
+    })(last);
+  }
+
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const text = btn.getAttribute('data-copy');
+      const done = label => { btn.textContent = label; setTimeout(() => { btn.textContent = 'Copy'; }, 1400); };
+      const fallback = () => {
+        const pre = btn.parentElement.querySelector('pre');
+        const r = document.createRange(); r.selectNodeContents(pre);
+        const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+        done('Selected');
+      };
+      try {
+        navigator.clipboard.writeText(text).then(() => done('Copied'), fallback);
+      } catch (e) { fallback(); }
+    });
+  });
+})();
+</script>

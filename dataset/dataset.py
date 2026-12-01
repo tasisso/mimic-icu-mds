@@ -1,3 +1,15 @@
+"""Datasets and samplers for waveform windows and bags of windows.
+
+Reads the HDF5 recordings and parquet tables written by full_preprocessing.py:
+
+    h5_validation, record_validity   which windows are usable in each channel (cached per recording)
+    load_folds, fold_subjects        subject-level train / validation / test split of a fold_<task> column
+    WaveformWindowDataset            one z-scored (C, T) window per item
+    time_blocks, build_datasets      contiguous time blocks for the single-subject (one model per patient) mode
+    make_units, BagDataset,          units (window, blood draw or admission) and the bags of windows the model
+    BagSampler, build_bag_datasets   sees for each, for the medication, lab and icd tasks
+"""
+
 from pathlib import Path
 
 import h5py
@@ -78,6 +90,7 @@ def h5_validation(static, h5_root='data', channels=('PLETH', 'II', 'ABP'), max_n
     tag = f"nan{max_nan_frac:g}_" + '_'.join(f"{ch}{std_min[ch]:g}" for ch in channels)
 
     def validity(h5_path):
+        """(n_chunks, len(channels)) usable-window matrix of one recording, read from the cache when it is up to date."""
         file = root / h5_path
         cached = root / '_cache' / 'window_validity' / f"{Path(h5_path).stem}_{tag}.npy"
         if cache and cached.exists() and cached.stat().st_mtime >= file.stat().st_mtime:
@@ -93,6 +106,7 @@ def h5_validation(static, h5_root='data', channels=('PLETH', 'II', 'ABP'), max_n
         return v
 
     def validate(windows):
+        """Rows of a windows.parquet frame -> (keep, present), see h5_validation."""
         record, chunk = windows['record_id'].to_numpy(), windows['chunk_id'].to_numpy()
         present = np.zeros((len(windows), len(channels)), bool)
         for rec, idx in pd.Series(np.arange(len(windows))).groupby(record).indices.items():
@@ -139,6 +153,7 @@ class WaveformWindowDataset(Dataset):
     def __init__(self, windows, static, h5_root='data', channels=('PLETH', 'II', 'ABP'), validate=None, max_nan_frac=0.1,
                  std_min={'PLETH': 1e-6, 'II': 1e-6, 'ABP': 3.0}, plausible_range={'ABP': (20.0, 280.0)}, targets=None,
                  log_scale=None, cache_validity=True):
+        """Select the usable windows and precompute paths, targets and demographics (arguments: see the class docstring)."""
         if log_scale is not None and targets is None:
             raise ValueError("log_scale needs targets")
         keep, present = (validate or h5_validation(static, h5_root, channels, max_nan_frac, std_min, cache=cache_validity))(windows)
@@ -159,15 +174,18 @@ class WaveformWindowDataset(Dataset):
         self._files = {}   # opened lazily, each DataLoader worker opens its own handles
 
     def __len__(self):
+        """Number of usable windows."""
         return len(self.y)
 
     def _file(self, path):
+        """Open the h5 file at `path` once per process -> (handle, samples per window)."""
         if path not in self._files:
             f = h5py.File(self.root / path, 'r')
             self._files[path] = (f, int(f.attrs['fs']) * int(f.attrs['window_sec']))
         return self._files[path]
 
     def __getitem__(self, i):
+        """Window i as a dict of tensors (see the class docstring)."""
         f, size = self._file(self.paths[i])
         sl = slice(self.chunk_id[i] * size, (self.chunk_id[i] + 1) * size)
         x = standardize(np.stack([f[c][sl] if c in f else np.full(size, np.nan, np.float32) for c in self.channels]),
@@ -176,6 +194,7 @@ class WaveformWindowDataset(Dataset):
                 'y': torch.tensor(self.y[i]), 'subject_id': torch.tensor(self.subject_id[i])}
 
     def __getstate__(self):
+        """Pickle without the open h5 handles, so each DataLoader worker opens its own."""
         return {**self.__dict__, '_files': {}}   #h5py handles cannot be pickled to workers
 
     @property
@@ -312,10 +331,14 @@ class BagDataset(Dataset):
     BagSampler; train=False: index = unit * eval_bags + j."""
 
     def __init__(self, base, units, n_windows, eval_bags, train):
+        """base: WaveformWindowDataset; units: output of make_units; n_windows: windows per bag;
+        eval_bags: fixed bags per unit in evaluation; train: random bags indexed by BagSampler pairs when True.
+        """
         self.base, self.u, self.n_windows, self.eval_bags, self.train = base, units, n_windows, eval_bags, train
         self.n_units = len(units['rows'])
 
     def __len__(self):
+        """Number of units in training, units * eval_bags in evaluation."""
         return self.n_units * (1 if self.train else self.eval_bags)
 
     def positions(self, n, rng=None, q=0.5):
@@ -327,6 +350,7 @@ class BagDataset(Dataset):
         return rng.integers(lo, hi) if rng is not None else lo + (q * (hi - lo)).astype(int)
 
     def __getitem__(self, item):
+        """One bag: `item` is a (unit, seed) pair in training, or unit * eval_bags + j in evaluation."""
         if isinstance(item, tuple):
             unit, seed = item
             pos = self.positions(len(self.u['rows'][unit]), rng=np.random.default_rng(seed))
@@ -348,12 +372,17 @@ class BagSampler(Sampler):
     of all units, or bags_per_epoch passes over all units when epoch_size is None."""
 
     def __init__(self, n_units, bags_per_epoch=1, epoch_size=None, seed=0):
+        """n_units: units in the dataset; bags_per_epoch: passes per epoch when epoch_size is None;
+        seed: base seed, combined with the epoch number so every epoch draws differently.
+        """
         self.n_units, self.epoch_size, self.seed, self.epoch = n_units, epoch_size or n_units * bags_per_epoch, seed, 0
 
     def __len__(self):
+        """Number of (unit, seed) pairs per epoch."""
         return self.epoch_size
 
     def __iter__(self):
+        """Yield the (unit, seed) pairs of one epoch; each call advances the epoch counter."""
         rng = np.random.default_rng([self.seed, self.epoch])
         self.epoch += 1
         units = np.concatenate([rng.permutation(self.n_units) for _ in range(-(-self.epoch_size // self.n_units))])[:self.epoch_size]

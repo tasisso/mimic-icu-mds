@@ -11,16 +11,19 @@ class Flatten(nn.Module):
     """(B, C, L) -> (B, C * L)."""
 
     def forward(self, x):
+        """(B, C, L) -> (B, C * L)."""
         return x.flatten(1)
 
 
 class AdaptiveConcatPool1d(nn.Module):
     """Concatenates AdaptiveMaxPool1d and AdaptiveAvgPool1d over the length: (B, C, L) -> (B, 2 * C, size)."""
     def __init__(self, size=1):
+        """size: output length of both pools."""
         super().__init__()
         self.mp, self.ap = nn.AdaptiveMaxPool1d(size), nn.AdaptiveAvgPool1d(size)
 
     def forward(self, x):
+        """(B, C, L) -> (B, 2 * C, size)."""
         return torch.cat([self.mp(x), self.ap(x)], 1)
 
 
@@ -62,6 +65,7 @@ class basic_conv1d(nn.Sequential):
 
     def __init__(self, filters=(16, 32, 32, 64, 64), kernel_size=5, stride=1, dilation=1, pool=0, pool_stride=None,
                  input_channels=2, act='relu', bn=True, drop_p=0., pool_output=False):
+        """Build the blocks (arguments: see the class docstring)."""
         n = len(filters)
         kernel_size, stride, dilation = (_per_layer(v, n, k) for v, k in
                                          ((kernel_size, 'kernel_size'), (stride, 'stride'), (dilation, 'dilation')))
@@ -88,14 +92,17 @@ class EarlyFusionEncoder(nn.Module):
     "no ABP" from "ABP at its mean". The presence vector is also concatenated to the pooled features before the MLP.
     forward(x, present) -> (B, fusion_dim).
 
-    channels: input channels, in order (train.py passes the config's data.channels).
-    drop_probs: {channel: chance it is hidden in a training window} (train.py passes the config's model.drop_probs); a
+    channels: input channels, in order (main.py passes the config's data.channels).
+    drop_probs: {channel: chance it is hidden in a training window} (main.py passes the config's model.drop_probs); a
         channel it does not list is never hidden.
     """
 
     def __init__(self, channels=('PLETH', 'II', 'ABP'), fusion_dim=128, drop_probs={'PLETH': 0.1, 'II': 0.1, 'ABP': 0.3},
                  dropout=0.2, filters=(32, 64, 64, 128, 128), kernel_size=(15, 5, 5, 5, 5), stride=(4, 1, 1, 1, 1),
                  pool=(0, 2, 2, 2, 2), **conv_kwargs):
+        """filters, kernel_size, stride, pool, conv_kwargs: the CNN (basic_conv1d); fusion_dim: output size;
+        dropout: inside the fusion MLP. channels, drop_probs: see the class docstring.
+        """
         super().__init__()
         self.channels = tuple(channels)
         self.register_buffer('drop_probs', torch.tensor([float(drop_probs.get(c, 0.0)) for c in self.channels]))
@@ -138,6 +145,9 @@ class BagHead(nn.Module):
     """
 
     def __init__(self, n_labels, emb_dim, pooling='attention', attn_dim=64, hidden=64, dropout=0.3):
+        """n_labels: number of outputs; emb_dim: size of a window embedding; attn_dim: hidden size of the attention MLP;
+        hidden, dropout: the output MLP.
+        """
         super().__init__()
         if pooling not in ('attention', 'mean'):
             raise ValueError(f"pooling must be 'attention' or 'mean', got {pooling!r}")
@@ -168,6 +178,7 @@ class BagClassifier(nn.Module):
     """
 
     def __init__(self, encoder, n_labels, **head_kwargs):
+        """Wrap `encoder` and a BagHead with n_labels outputs (arguments: see the class docstring)."""
         super().__init__()
         self.encoder = encoder
         self.head = BagHead(n_labels, emb_dim=encoder.fusion_dim, **head_kwargs)
