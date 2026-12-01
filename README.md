@@ -1,4 +1,4 @@
-# mimic-icu-mds
+# MIMIC-ICU-MDS
 
 Bedside ICU waveforms linked to the MIMIC-IV record. The pipeline cuts PLETH, ECG lead II and arterial blood pressure (ABP) recordings from the MIMIC-IV Waveform Database into 60-second windows, aligns them with the clinical tables, and trains 1-D CNNs to predict from the signal alone:
 
