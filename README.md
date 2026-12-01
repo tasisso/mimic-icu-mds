@@ -51,9 +51,9 @@ Each task runs 5-fold cross-validation over subjects.
 
 | Task | Command | Unit / target | Metric |
 |---|---|---|---|
-| Medication | `python train.py --task medication` | one window / 6 infusion categories | within-subject AUROC |
-| Lab | `python train.py --task lab` | one blood draw (its 60 lookback windows) / 34 label abnormal flags | AUROC over draws, vs a demographics baseline |
-| ICD | `python train.py --task icd` | one admission / 31 ICD-10 phenotypes | AUROC over admissions, vs a demographics baseline |
+| Medication | `python main.py --task medication` | one window / 6 infusion categories | within-subject AUROC |
+| Lab | `python main.py --task lab` | one blood draw (its 60 lookback windows) / 34 label abnormal flags | AUROC over draws, vs a demographics baseline |
+| ICD | `python main.py --task icd` | one admission / 31 ICD-10 phenotypes | AUROC over admissions, vs a demographics baseline |
 
 ### Single-subject: one model per patient
 
