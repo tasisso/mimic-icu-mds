@@ -28,8 +28,11 @@ Bedside ICU waveforms linked to the MIMIC-IV record. The pipeline cuts PLETH, EC
 ├── full_preprocessing.py     # build the study data in data/ (cohort, waveforms, labels, folds)
 ├── main.py                   # train and evaluate one task
 ├── waveform_utils.py         # read WFDB records, resample, write one HDF5 file per recording
-├── ehr_utils.py              # drug, lab and ICD-10 phenotype definitions; rate standardization
-├── dataset/dataset.py        # window and bag datasets, window quality checks, folds
+├── ehr_utils.py              # drug, lab and ICD-10 phenotype definitions; rate standardization; BigQuery client
+├── dataset/
+│   ├── dataset.py            # window and bag datasets, window quality checks, folds
+│   ├── visualize.py          # interactive view of a recording: drug rates, flags, waveforms
+│   └── sql/                  # Queries for --source bigquery, one per clinical table
 ├── models/base_cnn.py        # early-fusion CNN encoder and bag classifier
 ├── config/
 │   ├── data/v1.yaml          # preprocessing settings
@@ -55,6 +58,10 @@ Both datasets need credentialed PhysioNet access. Raw tables are ignored by git 
 
 ### MIMIC-IV clinical tables (v2.2)
 
+The preprocessing reads the clinical tables either from downloaded csv files or from BigQuery. Choose with `source` in `config/data/v1.yaml`, or `--source csv|bigquery` on the command line, which overrides the config.
+
+**Option 1: csv files** (`source: csv`, the default)
+
 Download these files and place them under `data/`:
 
 - From MIMIC-IV hosp: `patients.csv.gz`, `admissions.csv.gz`, `diagnoses_icd.csv.gz`, `d_icd_diagnoses.csv.gz`, `labevents.csv.gz`, `d_labitems.csv.gz`
@@ -65,6 +72,16 @@ Check that they are all there:
 ```bash
 scripts/check_data.sh
 ```
+
+**Option 2: BigQuery** (`source: bigquery`)
+
+To avoid downloading full tables: the queries in `dataset/sql/` run on the `physionet-data` BigQuery project and return only the cohort's rows.
+
+1. Get BigQuery access to MIMIC-IV through PhysioNet, for the Google account linked to your PhysioNet profile.
+2. Set the `bigquery` section of `config/data/v1.yaml`:
+3. Sign in on the first query. Application Default Credentials are used if present (`gcloud auth application-default login`); otherwise a browser sign-in opens and its token is cached in `~/.config/pydata/`, so later runs don't ask again.
+
+Run with `scripts/preprocess.sh --bigquery` (see [Preprocessing](#preprocessing)), or `python full_preprocessing.py --source bigquery`.
 
 ### MIMIC-IV Waveform Database (v0.1.0)
 
@@ -78,15 +95,22 @@ The script checks the inputs, activates the `mimic-iv` conda environment if need
 scripts/preprocess.sh --waves /path/to/mimic4wdb/0.1.0/waves
 ```
 
+With the clinical tables from BigQuery instead of the csv files:
+
+```bash
+scripts/preprocess.sh --bigquery --waves /path/to/mimic4wdb/0.1.0/waves
+```
+
 | Option | Effect |
 |---|---|
 | `-w, --waves PATH` | read waveforms from a local copy of `waves/` |
 | `-s, --stream` | stream waveforms from PhysioNet |
+| `-b, --bigquery` | read the clinical tables from BigQuery instead of the csv files in `data/` (the default); the csv check is skipped |
 | `-f, --folds-only` | only recompute the subject folds from existing outputs |
 | `-c, --config PATH` | data config (default `config/data/v1.yaml`) |
 | `--skip-check` | skip the input check |
 
-With neither `--waves` nor `--stream`, the path in the config is used. A stopped run can be restarted with the same command: finished recordings are cached in `data/_cache/records` and reused. The script is a wrapper; `python full_preprocessing.py [--folds-only] [--download-path PATH]` does the same work.
+With neither `--waves` nor `--stream`, the path in the config is used. The script always reads the clinical tables from the csv files unless `-b` is given. A stopped run can be restarted with the same command: finished recordings are cached in `data/_cache/records` and reused. The script is a wrapper; `python full_preprocessing.py [--folds-only] [--download-path PATH] [--source csv|bigquery]` does the same work.
 
 It writes to `data/`:
 
@@ -149,4 +173,4 @@ Results go to `runs/<mode>/<task>/`, where `<mode>` is `train.mode` (`multilabel
 
 ## Acknowledgements
 
-Some SQL files in `data/sql/` are adapted from [MIT-LCP/mimic-code](https://github.com/MIT-LCP/mimic-code) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+`dataset/sql/icustay_detail.sql` and `dataset/sql/drips.sql` are adapted from [MIT-LCP/mimic-code](https://github.com/MIT-LCP/mimic-code) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

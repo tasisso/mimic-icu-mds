@@ -2,26 +2,22 @@
 
 ## MIT-LCP/mimic-code
 
-Some SQL files in `data/sql/` are adapted from, the
+Two SQL files in `dataset/sql/` are adapted from the
 [mimic-code](https://github.com/MIT-LCP/mimic-code) repository.
 
 - Source: https://github.com/MIT-LCP/mimic-code
 - Commit copied from: `773b417`
 - License: MIT
 
-### Files from mimic-code
+### Files adapted from mimic-code
 
-| File in this repo | Path in mimic-code |
+| File in this repo | Derived from (path in mimic-code) |
 |---|---|
-| `data/sql/icustay_detail.sql` | `mimic-iv/concepts/demographics/icustay_detail.sql` |
-| `data/sql/dobutamine.sql` | `mimic-iv/concepts/medication/dobutamine.sql` |
-| `data/sql/dopamine.sql` | `mimic-iv/concepts/medication/dopamine.sql` |
-| `data/sql/epinephrine.sql` | `mimic-iv/concepts/medication/epinephrine.sql` |
-| `data/sql/milrinone.sql` | `mimic-iv/concepts/medication/milrinone.sql` |
-| `data/sql/norepinephrine.sql` | `mimic-iv/concepts/medication/norepinephrine.sql` |
-| `data/sql/phenylephrine.sql` | `mimic-iv/concepts/medication/phenylephrine.sql` |
-| `data/sql/vasopressin.sql` | `mimic-iv/concepts/medication/vasopressin.sql` |
-| `data/sql/vasoactive_agent.sql` | `mimic-iv/concepts/medication/vasoactive_agent.sql` |
+| `dataset/sql/icustay_detail.sql` | `mimic-iv/concepts/demographics/icustay_detail.sql` |
+| `dataset/sql/drips.sql` | `mimic-iv/concepts/medication/vasoactive_agent.sql` |
+| | `mimic-iv/concepts/medication/{dobutamine, dopamine, epinephrine, milrinone, norepinephrine, phenylephrine, vasopressin}.sql` |
+
+`dataset/sql/diagnoses.sql` and `dataset/sql/labs.sql` are not derived from mimic-code.
 
 Changes made after the initial import are recorded in this repository's git history.
 

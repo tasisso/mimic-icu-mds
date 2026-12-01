@@ -2,12 +2,14 @@ run_name: v1
 mimic_version: IV
 
 paths:
-  interim: data/prepro_tables
   out: data
 
+source: csv #clinical tables: csv | bigquery (--source overrides)
+
 bigquery:
-  project: even-terra-472417-n5 #your project-id
-  version: "3_1" #clinical table version: physionet-data.mimiciv_{version}_icu
+  project: #your project-id
+  version: 2_2 #clinical table version: physionet-data.mimiciv_{version}_icu
+  max_gb: 0 #refuse a query billing more than this many GB (0 = no limit)
 
 waveforms:
   database: mimic4wdb
@@ -17,7 +19,7 @@ waveforms:
   resample_fs: 125
   window_sec: 60 #window shape written to hdf5
   min_recording_hrs: 0.5 #waveform recordings with fewer than 30 minutes are skipped
-  download_path: /u/project/jchiang/akosruda/Waveforms/mimic4/physionet.org/files/mimic4wdb/0.1.0/waves #your local copy, else PhysioNet over network
+  download_path: #your local copy of mimic4wdb/0.1.0/waves, else PhysioNet over network
 
 folds: #subject-level split per task -> fold_medication / fold_lab / fold_icd in static.parquet
   n_folds: 5

@@ -5,6 +5,7 @@
 #   scripts/preprocess.sh                              # everything, settings from config/data/v1.yaml
 #   scripts/preprocess.sh --waves /path/to/waves       # read waveforms from a local copy of mimic4wdb/0.1.0/waves
 #   scripts/preprocess.sh --stream                     # stream waveforms from PhysioNet with wfdb
+#   scripts/preprocess.sh --bigquery                   # clinical tables from the dataset/sql queries on BigQuery, not data/*.csv.gz
 #   scripts/preprocess.sh --folds-only                 # only rewrite fold_medication / fold_lab / fold_icd
 #   scripts/preprocess.sh --config config/data/v1.yaml
 #
@@ -12,6 +13,8 @@
 #   -c, --config PATH    data config, relative to the repository root (default: config/data/v1.yaml)
 #   -w, --waves PATH     local mimic4wdb 'waves' folder (overrides waveforms.download_path)
 #   -s, --stream         stream the waveform records from PhysioNet (overrides waveforms.download_path)
+#   -b, --bigquery       read the clinical tables from BigQuery (bigquery section of the config) instead of the csv files in data/
+#                        (the default); the csv check is skipped
 #   -f, --folds-only     skip extraction, recompute the subject folds from the existing outputs in data/
 #       --skip-check     do not check for the MIMIC-IV clinical tables first
 #   -h, --help           show this help
@@ -27,6 +30,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="config/data/v1.yaml"
 DOWNLOAD_PATH=""
+SOURCE="csv"
 FOLDS_ONLY=0
 CHECK=1
 
@@ -37,6 +41,7 @@ while (( $# )); do
         -c|--config)   CONFIG="${2:?--config needs a path}"; shift 2 ;;
         -w|--waves)    DOWNLOAD_PATH="${2:?--waves needs a path}"; shift 2 ;;
         -s|--stream)   DOWNLOAD_PATH="none"; shift ;;
+        -b|--bigquery) SOURCE="bigquery"; shift ;;
         -f|--folds-only) FOLDS_ONLY=1; shift ;;
         --skip-check)  CHECK=0; shift ;;
         -h|--help)     usage; exit 0 ;;
@@ -64,6 +69,8 @@ if (( FOLDS_ONLY )); then
     for f in windows.parquet static.parquet lab_events.parquet; do
         [[ -f "data/$f" ]] || { echo "--folds-only needs data/$f from a full run." >&2; exit 1; }
     done
+elif [[ "$SOURCE" == "bigquery" ]]; then
+    echo "Clinical tables from BigQuery: skipping the csv check."
 elif (( CHECK )); then
     echo "Checking MIMIC-IV clinical tables..."
     "$ROOT/scripts/check_data.sh" "$ROOT/data"
@@ -72,6 +79,7 @@ fi
 args=(--config "$CONFIG")
 (( FOLDS_ONLY )) && args+=(--folds-only)
 [[ -n "$DOWNLOAD_PATH" ]] && args+=(--download-path "$DOWNLOAD_PATH")
+args+=(--source "$SOURCE")      # the wrapper decides the source, whatever the config says
 
 mkdir -p logs
 LOG="logs/preprocess_$(date +%Y%m%d_%H%M%S).log"

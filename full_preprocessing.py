@@ -26,7 +26,7 @@ import pandas as pd
 import yaml
 
 from ehr_utils import (DRUG_GROUPS, DRUGS, LAB_COLUMNS, LABS, STAY_COLUMNS, drugs_in, norepinephrine_equivalent,
-                           standardize_rate, group_ethnicity, get_client, run_query)
+                           standardize_rate, group_ethnicity, get_client, run_query, window_rates)
 from waveform_utils import extract_metadata, record_dir_for, write_record_h5
 
 ROOT = Path(__file__).resolve().parent

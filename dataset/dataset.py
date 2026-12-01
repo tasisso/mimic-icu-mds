@@ -17,13 +17,9 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, Sampler
+from ..ehr_utils import DEMOGRAPHIC_CATEGORIES
 
-# categories of the demographic fields of static.parquet
-AGE_GROUPS = ('<46', '46-55', '56-65', '66-75', '76+')
-ETHNICITY_GROUPS = ('WHITE', 'BLACK', 'HISPANIC/LATINO', 'ASIAN', 'OTHER', 'UNKNOWN')
-GENDERS = ('M', 'F')
-DEMOGRAPHIC_CATEGORIES = (AGE_GROUPS, ETHNICITY_GROUPS, GENDERS)
-
+TASKS = ('medication', 'lab', 'icd')
 
 def encode_demographics(age_grouped, ethnicity_grouped, gender):
     """Label sequences (e.g. DataFrame columns) -> (N, 3) long tensor of category indices."""
@@ -268,9 +264,6 @@ fewer windows contributes all of them, the rest is padding, mask = False). Train
 (unit, seed) pairs, so they are reproducible whatever the number of DataLoader workers); evaluation bags are
 deterministic, eval_bags per unit at fixed positions inside the slices, and their predictions are averaged.
 Windows are read by WaveformWindowDataset, so validation, channels and demographics are the same for every task.'''
-
-TASKS = ('medication', 'lab', 'icd')
-
 
 def _groups(keys, order_by):
     """{key: base rows with that key, ordered by order_by}."""
